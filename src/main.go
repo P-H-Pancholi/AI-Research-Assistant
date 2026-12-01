@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,37 +19,22 @@ import (
 	httpSwagger "github.com/swaggo/http-swagger"
 )
 
-type AskRequest struct {
-	Prompt string `json:"prompt"`
-}
+func NewServer() (Server, error) {
+	baseUrl := os.Getenv("RESEARCH_LLM_URL")
+	model := os.Getenv("RESEARCH_LLM_MODEL")
 
-type AskResponse struct {
-	Response string `json:"response,omitempty"`
-	Error    string `json:"error,omitempty"`
-	Tokens   string `json:"tokens"`
-}
+	if baseUrl == "" || model == "" {
+		return Server{}, errors.New("Invalid model config")
+	}
 
-type ChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type ChatCompletionRequest struct {
-	Model    string        `json:"model"`
-	Messages []ChatMessage `json:"messages"`
-	Tokens   int           `json:"n"`
-}
-
-type ChatCompletionResponse struct {
-	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-
-	Error *struct {
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
+	client := openai.NewClient(
+		option.WithAPIKey("test"),
+		option.WithBaseURL(baseUrl),
+	)
+	return Server{
+		Client: client,
+		model:  model,
+	}, nil
 }
 
 // askHandler godoc
@@ -65,12 +51,6 @@ type ChatCompletionResponse struct {
 // @Router       /api/raw-ask [post]
 func askHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-
-	if r.Method != "POST" {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		json.NewEncoder(w).Encode(AskResponse{Error: "Only Post request is allowed"})
-		return
-	}
 
 	var req AskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prompt) == "" {
@@ -94,7 +74,6 @@ func askHandler(w http.ResponseWriter, r *http.Request) {
 		Messages: []ChatMessage{
 			{Role: "user", Content: req.Prompt},
 		},
-		Tokens: 3,
 	}
 
 	// send request to model
@@ -171,15 +150,8 @@ func askHandler(w http.ResponseWriter, r *http.Request) {
 // @Failure      405      {object}  AskResponse
 // @Failure      500      {object}  AskResponse
 // @Router       /api/openai-ask [post]
-func OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
+func (S *Server) OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-
-	if r.Method != "POST" {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(AskResponse{
-			Error: "Only post request is supported",
-		})
-	}
 
 	var req AskRequest
 
@@ -189,19 +161,9 @@ func OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	baseUrl := os.Getenv("RESEARCH_LLM_URL")
-	// http://model-runner.docker.internal/v1/
-	modelName := os.Getenv("RESEARCH_LLM_MODEL")
-	// ai/qwen2.5
-
-	client := openai.NewClient(
-		option.WithAPIKey("test"),
-		option.WithBaseURL(baseUrl),
-	)
-
-	resp, err := client.Responses.New(r.Context(), responses.ResponseNewParams{
+	resp, err := S.Client.Responses.New(r.Context(), responses.ResponseNewParams{
 		Input: responses.ResponseNewParamsInputUnion{OfString: openai.String(req.Prompt)},
-		Model: modelName,
+		Model: S.model,
 	})
 
 	if err != nil {
@@ -217,11 +179,64 @@ func OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func StreamHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+// StreamHandler godoc
+// @Summary      Ask model Stream mode(openai-go)
+// @Description  Request to local model using openai-go Responses API in streaming mode
+// @Tags         ask
+// @Accept       json
+// @Produce      text/event-stream
+// @Param        request  body      AskRequest  true  "Prompt"
+// @Success      200      {string}  "SSE stream"
+// @Failure      400      {object}  AskResponse  "Invalid or empty prompt"
+// @Router       /api/openai-stream [post]
+func (S *Server) StreamHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no") // nginx buffering off
 
+	var req AskRequest
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Prompt == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(AskResponse{
+			Error: "Empty prompt not allowed",
+		})
+	}
+
+	resp := S.Client.Responses.NewStreaming(r.Context(), responses.ResponseNewParams{
+		Input: responses.ResponseNewParamsInputUnion{OfString: openai.String(req.Prompt)},
+		Model: S.model,
+	})
+
+	defer resp.Close()
+
+	rw := http.NewResponseController(w)
+
+	for resp.Next() {
+		ev := resp.Current()
+
+		if ev.Type != "response.output_text.delta" {
+			continue
+		}
+
+		b, _ := json.Marshal(struct {
+			Delta string `json:"delta"`
+		}{Delta: ev.Delta})
+		_, err := fmt.Fprintf(w, "id:%d \ndata: %s\n\n", ev.SequenceNumber, b)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+		if err := rw.Flush(); err != nil {
+			fmt.Println(err)
+			return
+		}
+	}
+	if err := resp.Err(); err != nil {
+		fmt.Fprintf(w, "event: error\ndata: {\"error\" : \"stream interrupted\"}\n\n")
+	} else {
+		fmt.Fprintf(w, "event: done\ndata: {}\n\n")
+	}
 }
 
 // @title           My API
@@ -230,9 +245,14 @@ func StreamHandler(w http.ResponseWriter, r *http.Request) {
 // @host            localhost:8080
 // @BasePath        /
 func main() {
+	server, err := NewServer()
+	if err != nil {
+		log.Fatal(err.Error())
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/raw-ask", askHandler)
-	mux.HandleFunc("/api/openai-ask", OpenAIAskHandler)
+	mux.HandleFunc("POST /api/raw-ask", askHandler)
+	mux.HandleFunc("POST /api/openai-ask", server.OpenAIAskHandler)
+	mux.HandleFunc("POST /api/openai-stream", server.StreamHandler)
 	mux.Handle("/swagger/", httpSwagger.Handler(
 		httpSwagger.URL("/swagger/doc.json"),
 	))
