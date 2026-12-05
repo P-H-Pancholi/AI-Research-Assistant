@@ -1,14 +1,20 @@
 package main
 
-import "github.com/openai/openai-go/v3"
+import (
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/openai/openai-go/v3"
+)
 
 type Server struct {
 	Client openai.Client
 	model  string
+	dbConn *pgxpool.Pool
 }
 
 type AskRequest struct {
-	Prompt string `json:"prompt"`
+	Id       int    `json:"id"`
+	Username string `json:"username"`
+	Prompt   string `json:"prompt"`
 }
 
 type AskResponse struct {

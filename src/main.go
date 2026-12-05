@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,10 +14,10 @@ import (
 	"time"
 
 	_ "github.com/P-H-Pancholi/ai-research-assistant/docs"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
-	httpSwagger "github.com/swaggo/http-swagger"
 )
 
 func NewServer() (Server, error) {
@@ -27,6 +28,17 @@ func NewServer() (Server, error) {
 		return Server{}, errors.New("Invalid model config")
 	}
 
+	databaseUrl := os.Getenv("DATABASE_URL")
+	if databaseUrl == "" {
+		return Server{}, errors.New("Provide valid database url")
+	}
+
+	conn, err := pgxpool.New(context.Background(), databaseUrl)
+
+	if err != nil {
+		return Server{}, fmt.Errorf("Unable to connect to database: %v", err)
+	}
+
 	client := openai.NewClient(
 		option.WithAPIKey("test"),
 		option.WithBaseURL(baseUrl),
@@ -34,21 +46,10 @@ func NewServer() (Server, error) {
 	return Server{
 		Client: client,
 		model:  model,
+		dbConn: conn,
 	}, nil
 }
 
-// askHandler godoc
-// @Summary      Ask model (raw HTTP)
-// @Description  Raw request to local model runner via /chat/completions
-// @Tags         ask
-// @Accept       json
-// @Produce      json
-// @Param        request  body      AskRequest  true  "Prompt"
-// @Success      200      {object}  AskResponse
-// @Failure      400      {object}  AskResponse
-// @Failure      405      {object}  AskResponse
-// @Failure      500      {object}  AskResponse
-// @Router       /api/raw-ask [post]
 func askHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -138,18 +139,6 @@ func askHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// OpenAIAskHandler godoc
-// @Summary      Ask model (openai-go)
-// @Description  Request to local model using openai-go Responses API
-// @Tags         ask
-// @Accept       json
-// @Produce      json
-// @Param        request  body      AskRequest  true  "Prompt"
-// @Success      200      {object}  AskResponse
-// @Failure      400      {object}  AskResponse
-// @Failure      405      {object}  AskResponse
-// @Failure      500      {object}  AskResponse
-// @Router       /api/openai-ask [post]
 func (S *Server) OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -179,16 +168,6 @@ func (S *Server) OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// StreamHandler godoc
-// @Summary      Ask model Stream mode(openai-go)
-// @Description  Request to local model using openai-go Responses API in streaming mode
-// @Tags         ask
-// @Accept       json
-// @Produce      text/event-stream
-// @Param        request  body      AskRequest  true  "Prompt"
-// @Success      200      {string}  "SSE stream"
-// @Failure      400      {object}  AskResponse  "Invalid or empty prompt"
-// @Router       /api/openai-stream [post]
 func (S *Server) StreamHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -239,23 +218,16 @@ func (S *Server) StreamHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// @title           My API
-// @version         1.0
-// @description     Net/http based REST API
-// @host            localhost:8080
-// @BasePath        /
 func main() {
 	server, err := NewServer()
 	if err != nil {
 		log.Fatal(err.Error())
 	}
+	defer server.dbConn.Close()
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/raw-ask", askHandler)
 	mux.HandleFunc("POST /api/openai-ask", server.OpenAIAskHandler)
 	mux.HandleFunc("POST /api/openai-stream", server.StreamHandler)
-	mux.Handle("/swagger/", httpSwagger.Handler(
-		httpSwagger.URL("/swagger/doc.json"),
-	))
 	if err := http.ListenAndServe(":8080", mux); err != nil {
 		log.Fatalf("Server shutdown: %v", err)
 	}
