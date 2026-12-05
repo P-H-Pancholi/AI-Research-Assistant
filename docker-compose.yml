@@ -8,8 +8,20 @@ services:
       - research_llm
     volumes:
       - ./:/app
+    env_file:
+      - .env
     stdin_open: true
     tty: true
+
+  db:
+    image: postgres
+    restart: always
+    ports:
+      - 5432:5432
+    env_file:
+      - .env
+    volumes:
+      - ./db_data:/var/lib/postgres/data
 
 models:
   research_llm:
