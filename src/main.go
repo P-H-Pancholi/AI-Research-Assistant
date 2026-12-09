@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	_ "github.com/P-H-Pancholi/ai-research-assistant/docs"
+	"github.com/P-H-Pancholi/ai-research-assistant/internal/database"
+	"github.com/P-H-Pancholi/ai-research-assistant/internal/utils"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -144,9 +147,10 @@ func (S *Server) OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
 
 	var req AskRequest
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prompt) == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+		strings.TrimSpace(req.Prompt) == "" || strings.TrimSpace(req.Username) == "" {
 		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(AskResponse{Error: "Empty prompt not allowed"})
+		json.NewEncoder(w).Encode(AskResponse{Error: "Empty prompt or username not allowed"})
 		return
 	}
 
@@ -161,6 +165,31 @@ func (S *Server) OpenAIAskHandler(w http.ResponseWriter, r *http.Request) {
 			Error: fmt.Sprintf("Error while generating response: %v", err),
 		})
 	}
+
+	var session *database.ChatSession
+	if req.Id == 0 {
+		session, err = utils.CreateSession(S.dbConn, req.Username)
+		if err != nil {
+			slog.Log(context.Background(), slog.LevelError, fmt.Sprintf("Error: %v", err))
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(AskResponse{
+				Error: "Error while querying database",
+			})
+		}
+	} else {
+		session, err = utils.GetSession(int32(req.Id), S.dbConn)
+		if err != nil {
+			slog.Log(context.Background(), slog.LevelError, fmt.Sprintf("Error: %v", err))
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(AskResponse{
+				Error: "Error while querying database",
+			})
+		}
+	}
+	slog.Log(context.Background(), slog.LevelInfo, fmt.Sprintf("Using session %d", session.ID))
+
+	err = utils.AddMessageToSession(S.dbConn, req.Prompt, resp.OutputText(), session.ID)
+	slog.Log(context.Background(), slog.LevelInfo, fmt.Sprintf("Successfully completed model call: %s", resp.RawJSON()))
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(AskResponse{
 		Response: resp.OutputText(),

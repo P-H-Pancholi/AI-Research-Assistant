@@ -1,4 +1,4 @@
-CREATE TYPE ROLES AS ENUM ('developer', 'user', 'assitant');
+CREATE TYPE ROLES AS ENUM ('developer', 'user', 'assistant');
 
 CREATE TABLE chat_sessions(
     id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -11,7 +11,7 @@ CREATE TABLE chat_messages (
     session_id INT NOT NULL,
     message_content TEXT NOT NULL,
     message_role ROLES NOT NULL,
-    question_id BIGSERIAL DEFAULT NULL,
+    question_id INT DEFAULT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT message_session FOREIGN KEY (session_id)
     REFERENCES chat_sessions(id)

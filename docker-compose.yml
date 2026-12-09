@@ -2,6 +2,9 @@ services:
   research-agent:
     build: ./src
     container_name: research-agent
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "8080:8080"
     models:
@@ -22,6 +25,24 @@ services:
       - .env
     volumes:
       - ./db_data:/var/lib/postgres/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 1m30s
+      timeout: 30s
+      retries: 5
+      start_period: 30s
+  
+  migrations:
+    image: ghcr.io/pressly/goose:latest
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./src/sql/migrations:/migrations
+    env_file:
+      - .env
+    command: ["up"]
+
 
 models:
   research_llm:

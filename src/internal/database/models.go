@@ -16,7 +16,7 @@ type Roles string
 const (
 	RolesDeveloper Roles = "developer"
 	RolesUser      Roles = "user"
-	RolesAssitant  Roles = "assitant"
+	RolesAssistant Roles = "assistant"
 )
 
 func (e *Roles) Scan(src interface{}) error {
@@ -59,7 +59,7 @@ type ChatMessage struct {
 	SessionID      int32
 	MessageContent string
 	MessageRole    Roles
-	QuestionID     pgtype.Int8
+	QuestionID     pgtype.Int4
 	CreatedAt      pgtype.Timestamptz
 }
 

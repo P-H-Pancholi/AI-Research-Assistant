@@ -11,40 +11,74 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createMessage = `-- name: CreateMessage :exec
+const createAnswerMessage = `-- name: CreateAnswerMessage :one
 INSERT INTO chat_messages 
 (session_id, message_content, message_role, question_id)
 VALUES
-($1, $2, $3, $4)
+($1, $2, 'assistant', $3)
+RETURNING id, session_id, message_content, message_role, question_id, created_at
 `
 
-type CreateMessageParams struct {
+type CreateAnswerMessageParams struct {
 	SessionID      int32
 	MessageContent string
-	MessageRole    Roles
-	QuestionID     pgtype.Int8
+	QuestionID     pgtype.Int4
 }
 
-func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) error {
-	_, err := q.db.Exec(ctx, createMessage,
-		arg.SessionID,
-		arg.MessageContent,
-		arg.MessageRole,
-		arg.QuestionID,
+func (q *Queries) CreateAnswerMessage(ctx context.Context, arg CreateAnswerMessageParams) (ChatMessage, error) {
+	row := q.db.QueryRow(ctx, createAnswerMessage, arg.SessionID, arg.MessageContent, arg.QuestionID)
+	var i ChatMessage
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.MessageContent,
+		&i.MessageRole,
+		&i.QuestionID,
+		&i.CreatedAt,
 	)
-	return err
+	return i, err
 }
 
-const createSession = `-- name: CreateSession :exec
+const createQuestionMessage = `-- name: CreateQuestionMessage :one
+INSERT INTO chat_messages
+(session_id, message_content, message_role)
+VALUES
+($1, $2, 'user')
+RETURNING id, session_id, message_content, message_role, question_id, created_at
+`
+
+type CreateQuestionMessageParams struct {
+	SessionID      int32
+	MessageContent string
+}
+
+func (q *Queries) CreateQuestionMessage(ctx context.Context, arg CreateQuestionMessageParams) (ChatMessage, error) {
+	row := q.db.QueryRow(ctx, createQuestionMessage, arg.SessionID, arg.MessageContent)
+	var i ChatMessage
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.MessageContent,
+		&i.MessageRole,
+		&i.QuestionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createSession = `-- name: CreateSession :one
 INSERT INTO chat_sessions
 (username) 
 VALUES 
 ($1)
+RETURNING id, username, created_at
 `
 
-func (q *Queries) CreateSession(ctx context.Context, username string) error {
-	_, err := q.db.Exec(ctx, createSession, username)
-	return err
+func (q *Queries) CreateSession(ctx context.Context, username string) (ChatSession, error) {
+	row := q.db.QueryRow(ctx, createSession, username)
+	var i ChatSession
+	err := row.Scan(&i.ID, &i.Username, &i.CreatedAt)
+	return i, err
 }
 
 const getMessagesForSession = `-- name: GetMessagesForSession :many
@@ -78,4 +112,15 @@ func (q *Queries) GetMessagesForSession(ctx context.Context, sessionID int32) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const getSessionById = `-- name: GetSessionById :one
+SELECT id, username, created_at FROM chat_sessions WHERE id = $1
+`
+
+func (q *Queries) GetSessionById(ctx context.Context, id int32) (ChatSession, error) {
+	row := q.db.QueryRow(ctx, getSessionById, id)
+	var i ChatSession
+	err := row.Scan(&i.ID, &i.Username, &i.CreatedAt)
+	return i, err
 }
